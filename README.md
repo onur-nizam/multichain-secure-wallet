@@ -61,20 +61,21 @@ Example Output
   "publicKeyHex": "04a34f3c...f23bc7",
   "address": "0x1234abcd5678ef9012345678abcdef9012345678"
 }
+```
 
 🧩 Roadmap
 
-ok - BTC / ETH / LTC / DOGE / BSC / MATIC support
+Done - BTC / ETH / LTC / DOGE / BSC / MATIC support
 
-nok - Bech32 (SegWit, Taproot)
+Coming soon - Bech32 (SegWit, Taproot)
 
-nok - Cosmos (ATOM), XRP, Tezos (XTZ)
+Coming soon - Cosmos (ATOM), XRP, Tezos (XTZ)
 
-nok - Solana (SOL), Polkadot (DOT), Cardano (ADA)
+Coming soon - Solana (SOL), Polkadot (DOT), Cardano (ADA)
 
 🛡️ Security
 
-Uses Node.js crypto module only (CSPRNG, HMAC, PBKDF2).
+Uses Node.js crypto module only (CSPRNG, HMAC, PBKDF2)
 
 No telemetry, no logs, no external dependencies.
 
