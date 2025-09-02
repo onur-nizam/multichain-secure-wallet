@@ -1,0 +1,39 @@
+{
+  "name": "multichain-secure-wallet",
+  "version": "0.1.0",
+  "description": "Zero-dependency multi-chain wallet generator (BIP-39/32/44) for Node 18+",
+  "license": "MIT",
+  "author": "Onur Nizam <onur.nizam@gmail.com>",
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "require": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "tsx src/demo.ts",
+    "build": "npx tsc -p tsconfig.json",
+    "test": "tsx tests/**/*.test.ts",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.11",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

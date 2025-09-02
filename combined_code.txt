@@ -1,0 +1,663 @@
+// package.json
+{
+  "name": "multichain-secure-wallet",
+  "version": "0.1.0",
+  "description": "Zero-dependency multi-chain wallet generator (BIP-39/32/44) for Node 18+",
+  "license": "MIT",
+  "author": "Onur Nizam <onur.nizam@gmail.com>",
+  "type": "commonjs",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "require": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "tsx src/demo.ts",
+    "build": "npx tsc -p tsconfig.json",
+    "test": "tsx tests/**/*.test.ts",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.11",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
+
+
+// ./tests/ltc-doge-evm.test.js
+import test from 'node:test';
+import assert from 'node:assert';
+import { generateWallet } from '../src'; // kaynak üzerinden test
+
+const hasWordlist = true; // Wordlist yoksa testleri skip edeceğiz
+
+function skipIfNoWordlist(t: any, fn: () => Promise<void>) {
+  return async () => {
+    if (!hasWordlist) t.skip('wordlist missing');
+    else await fn();
+  };
+}
+
+test('LTC P2PKH address looks valid', skipIfNoWordlist(async () => {
+  const w = await generateWallet({ language: 'english', blockchain: 'ltc' });
+  assert.ok(/^[LM]/.test(w.address), 'LTC address should start with L or M');
+  assert.strictEqual(w.privateKeyHex.length, 64);
+}));
+
+test('DOGE P2PKH address looks valid', skipIfNoWordlist(async () => {
+  const w = await generateWallet({ language: 'english', blockchain: 'doge' });
+  assert.ok(/^D/.test(w.address), 'DOGE address should start with D');
+  assert.strictEqual(w.privateKeyHex.length, 64);
+}));
+
+test('BSC address is 0x… format', skipIfNoWordlist(async () => {
+  const w = await generateWallet({ language: 'english', blockchain: 'bsc' });
+  assert.ok(/^0x[0-9a-fA-F]{40}$/.test(w.address));
+}));
+
+test('MATIC address is 0x… format', skipIfNoWordlist(async () => {
+  const w = await generateWallet({ language: 'english', blockchain: 'matic' });
+  assert.ok(/^0x[0-9a-fA-F]{40}$/.test(w.address));
+}));
+
+
+// ./index.js
+'use strict';
+
+// Derlenmiş kodu dist klasöründen export ediyor.
+// CommonJS uyumluluğu için require kullanıyoruz.
+const api = require('./dist/index.js');
+
+module.exports = api;
+module.exports.default = api;
+
+
+// ./src/types.js
+export type SupportedChain = 'btc' | 'eth' | 'ltc' | 'doge' | 'bsc' | 'matic';
+
+
+// ./src/index.js
+import { GenerateOptions, WalletOutput } from './types';
+import { generateMnemonic } from './bip39/generateMnemonic';
+import { mnemonicToSeed } from './bip39/mnemonicToSeed';
+import { derivePathFromSeed } from './bip32/derivePath';
+import { CHAINS } from './chains/registry';
+import { bytesToHex } from './utils/bytes';
+
+export async function generateWallet(opts: GenerateOptions): Promise<WalletOutput> {
+  const {
+    language,
+    blockchain,
+    strength = 128,
+    account = 0,
+    change = 0,
+    addressIndex = 0,
+    passphrase = '',
+    path
+  } = opts;
+
+  const chain = CHAINS[blockchain];
+  if (!chain) throw new Error(`Unsupported blockchain: ${blockchain}`);
+
+  const mnemonic = generateMnemonic(language, strength);
+  const seed = mnemonicToSeed(mnemonic, passphrase);
+  const usedPath = path ?? `m/44'/${chain.coinType}'/${account}'/${change}/${addressIndex}`;
+  const node = derivePathFromSeed(usedPath, seed);
+  const { publicKeyHex, address } = chain.addressFromPriv(node.key);
+
+  return {
+    mnemonic,
+    seedHex: bytesToHex(seed),
+    path: usedPath,
+    coinType: chain.coinType,
+    privateKeyHex: bytesToHex(node.key),
+    publicKeyHex,
+    address
+  };
+}
+
+export type { GenerateOptions, WalletOutput };
+
+
+// ./src/utils/keccak.js
+// Minimal Keccak-256 implementasyonu (Ethereum adresleri için)
+
+const RC = [
+  1n, 32898n, 9223372036854808714n, 9223372036854742908n, 32907n, 2147483649n,
+  9223372039002292224n, 9223372039002259466n, 2147516416n, 2147483649n,
+  9223372036854808585n, 9223372036854771712n, 2147483649n, 9223372036854771712n,
+  9223372036854808577n, 9223372039002292353n, 32778n, 9223372039002259456n,
+  9223372036854771712n, 2147483649n, 9223372036854808704n, 9223372036854808577n,
+  2147516545n, 9223372036854743040n
+];
+
+const ROT = [
+  [0, 36, 3, 41, 18],
+  [1, 44, 10, 45, 2],
+  [62, 6, 43, 15, 61],
+  [28, 55, 25, 21, 56],
+  [27, 20, 39, 8, 14]
+];
+
+function ROL(x: bigint, n: number): bigint {
+  n %= 64;
+  return ((x << BigInt(n)) | (x >> BigInt(64 - n))) & ((1n << 64n) - 1n);
+}
+
+export function keccak256(msg: Uint8Array): Uint8Array {
+  const rate = 136; // Keccak[r=1088,c=512]
+  const state = new BigUint64Array(25);
+
+  // pad10*1
+  const padded = new Uint8Array(Math.ceil((msg.length + 1 + 1) / rate) * rate);
+  padded.set(msg);
+  padded[msg.length] = 0x01;
+  padded[padded.length - 1] |= 0x80;
+
+  for (let i = 0; i < padded.length; i += rate) {
+    for (let j = 0; j < rate / 8; j++) {
+      let v = 0n;
+      for (let k = 0; k < 8; k++) v |= BigInt(padded[i + j * 8 + k]) << BigInt(8 * k);
+      state[j] ^= v;
+    }
+    keccakF(state);
+  }
+
+  // Squeeze 32 bytes
+  const out = new Uint8Array(32);
+  let o = 0;
+  for (let j = 0; j < rate / 8 && o < 32; j++) {
+    const v = state[j];
+    for (let k = 0; k < 8 && o < 32; k++) {
+      out[o++] = Number((v >> BigInt(8 * k)) & 0xffn);
+    }
+  }
+  return out;
+}
+
+function keccakF(A: BigUint64Array) {
+  for (let round = 0; round < 24; round++) {
+    // θ
+    const C = new BigUint64Array(5);
+    for (let x = 0; x < 5; x++) C[x] = A[x] ^ A[x + 5] ^ A[x + 10] ^ A[x + 15] ^ A[x + 20];
+    const D = new BigUint64Array(5);
+    for (let x = 0; x < 5; x++) D[x] = C[(x + 4) % 5] ^ ROL(C[(x + 1) % 5], 1);
+
+    for (let i = 0; i < 25; i += 5) {
+      for (let x = 0; x < 5; x++) A[i + x] ^= D[x];
+    }
+
+    // ρ and π
+    const B = new BigUint64Array(25);
+    for (let x = 0; x < 5; x++) {
+      for (let y = 0; y < 5; y++) {
+        const X = y;
+        const Y = (2 * x + 3 * y) % 5;
+        B[Y * 5 + X] = ROL(A[x + y * 5], ROT[y][x]);
+      }
+    }
+
+    // χ
+    for (let y = 0; y < 5; y++) {
+      for (let x = 0; x < 5; x++) {
+        A[x + y * 5] = B[x + y * 5] ^ ((~B[((x + 1) % 5) + y * 5]) & B[((x + 2) % 5) + y * 5]);
+      }
+    }
+
+    // ι
+    A[0] ^= RC[round];
+  }
+}
+
+
+// ./src/utils/bytes.js
+export const hexToBytes = (hex: string): Uint8Array => {
+  if (hex.startsWith('0x')) hex = hex.slice(2);
+  if (hex.length % 2 !== 0) hex = '0' + hex;
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+};
+
+export const bytesToHex = (b: Uint8Array): string =>
+  [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+
+export const concatBytes = (...arrs: Uint8Array[]): Uint8Array => {
+  const len = arrs.reduce((a, b) => a + b.length, 0);
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const a of arrs) {
+    out.set(a, off);
+    off += a.length;
+  }
+  return out;
+};
+
+export const u32BE = (i: number): Uint8Array => {
+  const b = new Uint8Array(4);
+  b[0] = (i >>> 24) & 0xff;
+  b[1] = (i >>> 16) & 0xff;
+  b[2] = (i >>> 8) & 0xff;
+  b[3] = i & 0xff;
+  return b;
+};
+
+
+// ./src/utils/crypto.js
+import { createHash, createHmac, pbkdf2Sync, createECDH } from 'node:crypto';
+import { bytesToHex } from './bytes';
+
+export const sha256 = (msg: Uint8Array): Uint8Array =>
+  createHash('sha256').update(msg).digest();
+
+export const ripemd160 = (msg: Uint8Array): Uint8Array =>
+  createHash('ripemd160').update(msg).digest();
+
+export const hmacSHA512 = (key: Uint8Array | string, data: Uint8Array): Uint8Array =>
+  createHmac('sha512', key).update(data).digest();
+
+export const pbkdf2HmacSha512 = (
+  password: string,
+  salt: string,
+  iterations = 2048,
+  dkLen = 64
+): Uint8Array =>
+  pbkdf2Sync(Buffer.from(password, 'utf8'), Buffer.from(salt, 'utf8'), iterations, dkLen, 'sha512');
+
+export const getSecp256k1PublicKey = (priv: Uint8Array, compressed: boolean): Uint8Array => {
+  const ecdh = createECDH('secp256k1');
+  ecdh.setPrivateKey(Buffer.from(priv));
+  return ecdh.getPublicKey(undefined, compressed ? 'compressed' : 'uncompressed');
+};
+
+// checksum: 4 bytes of double SHA256
+export const checksum4 = (payload: Uint8Array): Uint8Array =>
+  sha256(sha256(payload)).slice(0, 4);
+
+// helper: toHex
+export const toHex = (u8: Uint8Array) => '0x' + bytesToHex(u8);
+
+
+// ./src/utils/base58.js
+const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const BASE = BigInt(58);
+
+export function base58Encode(bytes: Uint8Array): string {
+  let x = BigInt('0x' + Buffer.from(bytes).toString('hex'));
+  let out = '';
+  while (x > 0n) {
+    const mod = x % BASE;
+    out = ALPHABET[Number(mod)] + out;
+    x = x / BASE;
+  }
+  for (let i = 0; i < bytes.length && bytes[i] === 0; i++) out = '1' + out;
+  return out;
+}
+
+
+// ./src/bip32/secp256k1.js
+import { createHmac, createHash } from 'node:crypto';
+import { getSecp256k1PublicKey } from '../utils/crypto';
+import { concatBytes, u32BE } from '../utils/bytes';
+
+// secp256k1 order
+const CURVE_N = BigInt('0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141');
+
+// ---- helpers ----
+function ser256(i: bigint): Uint8Array {
+  const b = new Uint8Array(32);
+  for (let j = 31; j >= 0; j--) {
+    b[j] = Number(i & 0xffn);
+    i >>= 8n;
+  }
+  return b;
+}
+
+function parse256(b: Uint8Array): bigint {
+  let n = 0n;
+  for (let i = 0; i < b.length; i++) n = (n << 8n) | BigInt(b[i]);
+  return n;
+}
+
+// HASH160 = RIPEMD160(SHA256(x))
+function hash160(buf: Uint8Array): Uint8Array {
+  const sha = createHash('sha256').update(buf).digest();
+  return createHash('ripemd160').update(sha).digest();
+}
+
+// ---- types ----
+export interface BIP32Node {
+  key: Uint8Array;       // 32-byte private key
+  chainCode: Uint8Array; // 32-byte chain code
+  depth: number;
+  index: number;
+  parentFingerprint: number;
+}
+
+// ---- master from seed ----
+export function fromSeed(seed: Uint8Array): BIP32Node {
+  const I = createHmac('sha512', 'Bitcoin seed').update(seed).digest();
+  const key = I.subarray(0, 32);
+  const chainCode = I.subarray(32);
+  const k = parse256(key);
+  if (k === 0n || k >= CURVE_N) throw new Error('Invalid master key');
+  return { key, chainCode, depth: 0, index: 0, parentFingerprint: 0x00000000 };
+}
+
+// parent fingerprint: first 4 bytes of HASH160(compressed pubkey)
+export function fingerprint(node: BIP32Node): number {
+  const pub = getSecp256k1PublicKey(node.key, true);
+  const h = hash160(pub);
+  return (h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3];
+}
+
+// ---- child derivation ----
+export function deriveChild(node: BIP32Node, index: number): BIP32Node {
+  const hardened = index >= 0x80000000;
+  let data: Uint8Array;
+
+  if (hardened) {
+    // data = 0x00 || ser256(kpar) || ser32(index)
+    data = concatBytes(new Uint8Array([0x00]), node.key, u32BE(index));
+  } else {
+    // data = serP(point(kpar)) || ser32(index)  (compressed pubkey)
+    const pub = getSecp256k1PublicKey(node.key, true);
+    data = concatBytes(pub, u32BE(index));
+  }
+
+  const I = createHmac('sha512', node.chainCode).update(data).digest();
+  const IL = I.subarray(0, 32);
+  const IR = I.subarray(32);
+
+  const il = parse256(IL);
+  if (il >= CURVE_N) {
+    // invalid, skip to next index (simple retry per BIP-32 guidance)
+    return deriveChild(node, index + 1);
+  }
+
+  const ki = (il + parse256(node.key)) % CURVE_N;
+  if (ki === 0n) {
+    // invalid, skip to next index
+    return deriveChild(node, index + 1);
+  }
+
+  const childKey = ser256(ki);
+  return {
+    key: childKey,
+    chainCode: IR,
+    depth: node.depth + 1,
+    index,
+    parentFingerprint: fingerprint(node)
+  };
+}
+
+
+// ./src/bip32/derivePath.js
+import { BIP32Node, deriveChild, fromSeed } from './secp256k1';
+
+/**
+ * "m/44'/60'/0'/0/0" tarzı path'i parse eder → index listesi
+ */
+function parsePath(path: string): number[] {
+  if (!path.startsWith('m')) throw new Error('Path must start with m');
+  const parts = path.split('/');
+  const idxs: number[] = [];
+  for (let i = 1; i < parts.length; i++) {
+    let p = parts[i].trim();
+    if (p === '') continue;
+    const hardened = p.endsWith("'") || p.endsWith('h') || p.endsWith('H');
+    if (hardened) p = p.slice(0, -1);
+    const n = parseInt(p, 10);
+    if (!Number.isFinite(n) || n < 0) throw new Error(`Invalid index: ${parts[i]}`);
+    idxs.push(hardened ? (n + 0x80000000) : n);
+  }
+  return idxs;
+}
+
+/**
+ * Seed → path üzerinden BIP32 child node üretir
+ */
+export function derivePathFromSeed(path: string, seed: Uint8Array): BIP32Node {
+  let node: BIP32Node = fromSeed(seed);
+  const idxs = parsePath(path);
+  for (const i of idxs) node = deriveChild(node, i);
+  return node;
+}
+
+
+// ./src/chains/polygon.js
+import { ethAddressFromPriv } from './ethereum';
+
+// Polygon (MATIC) adres formatı ETH ile aynıdır (0x… EIP-55).
+export const polygonAddressFromPriv = ethAddressFromPriv;
+
+
+// ./src/chains/dogecoin.js
+import { getSecp256k1PublicKey, ripemd160, sha256 } from '../utils/crypto';
+import { base58Encode } from '../utils/base58';
+import { concatBytes, bytesToHex } from '../utils/bytes';
+
+// Dogecoin P2PKH mainnet version byte = 0x1E (30 dec) → 'D' ile başlar
+const DOGE_P2PKH = 0x1e;
+
+export function dogeAddressFromPriv(priv: Uint8Array): { publicKeyHex: string; address: string } {
+  const pubCompressed = getSecp256k1PublicKey(priv, true);
+  const h160 = ripemd160(sha256(pubCompressed));
+  const verPayload = concatBytes(new Uint8Array([DOGE_P2PKH]), h160);
+  const check = sha256(sha256(verPayload)).slice(0, 4);
+  const addr = base58Encode(concatBytes(verPayload, check));
+  return { publicKeyHex: bytesToHex(pubCompressed), address: addr };
+}
+
+
+// ./src/chains/bitcoin.js
+import { getSecp256k1PublicKey, ripemd160, sha256 } from '../utils/crypto';
+import { base58Encode } from '../utils/base58';
+import { concatBytes, bytesToHex } from '../utils/bytes';
+
+export function btcAddressFromPriv(priv: Uint8Array): { publicKeyHex: string; address: string } {
+  const pubCompressed = getSecp256k1PublicKey(priv, true);
+  const h160 = ripemd160(sha256(pubCompressed));
+  const verPayload = concatBytes(new Uint8Array([0x00]), h160); // mainnet P2PKH
+  const check = sha256(sha256(verPayload)).slice(0, 4);
+  const addr = base58Encode(concatBytes(verPayload, check));
+  return { publicKeyHex: bytesToHex(pubCompressed), address: addr };
+}
+
+
+// ./src/chains/registry.js
+import { btcAddressFromPriv } from './bitcoin';
+import { ethAddressFromPriv } from './ethereum';
+import { ltcAddressFromPriv } from './litecoin';
+import { dogeAddressFromPriv } from './dogecoin';
+import { bscAddressFromPriv } from './bsc';
+import { polygonAddressFromPriv } from './polygon';
+
+export interface ChainInfo {
+  name: 'btc' | 'eth' | 'ltc' | 'doge' | 'bsc' | 'matic';
+  coinType: number;          // SLIP-44 coin_type
+  defaultPath: string;       // m/44'/coin_type'/0'/0/0
+  addressFromPriv: (priv: Uint8Array) => { publicKeyHex: string; address: string };
+}
+
+export const CHAINS: Record<string, ChainInfo> = {
+  btc: {
+    name: 'btc',
+    coinType: 0,
+    defaultPath: "m/44'/0'/0'/0/0",
+    addressFromPriv: btcAddressFromPriv
+  },
+  eth: {
+    name: 'eth',
+    coinType: 60,
+    defaultPath: "m/44'/60'/0'/0/0",
+    addressFromPriv: ethAddressFromPriv
+  },
+  ltc: {
+    name: 'ltc',
+    coinType: 2, // Litecoin
+    defaultPath: "m/44'/2'/0'/0/0",
+    addressFromPriv: ltcAddressFromPriv
+  },
+  doge: {
+    name: 'doge',
+    coinType: 3, // Dogecoin
+    defaultPath: "m/44'/3'/0'/0/0",
+    addressFromPriv: dogeAddressFromPriv
+  },
+  bsc: {
+    name: 'bsc',
+    // Uygulama uyumluluğu için 60 kullanıyoruz (ETH ile aynı).
+    // (SLIP-44'te BNB coin_type 714'tür; burada EVM cüzdan uyumluluğu öncelenmiştir.)
+    coinType: 60,
+    defaultPath: "m/44'/60'/0'/0/0",
+    addressFromPriv: bscAddressFromPriv
+  },
+  matic: {
+    name: 'matic',
+    coinType: 966, // Polygon (SLIP-44)
+    defaultPath: "m/44'/966'/0'/0/0",
+    addressFromPriv: polygonAddressFromPriv
+  }
+};
+
+
+// ./src/chains/litecoin.js
+import { getSecp256k1PublicKey, ripemd160, sha256 } from '../utils/crypto';
+import { base58Encode } from '../utils/base58';
+import { concatBytes, bytesToHex } from '../utils/bytes';
+
+// Litecoin P2PKH mainnet version byte = 0x30 (48 dec) → genellikle 'L' ile başlar
+const LTC_P2PKH = 0x30;
+
+export function ltcAddressFromPriv(priv: Uint8Array): { publicKeyHex: string; address: string } {
+  const pubCompressed = getSecp256k1PublicKey(priv, true);
+  const h160 = ripemd160(sha256(pubCompressed));
+  const verPayload = concatBytes(new Uint8Array([LTC_P2PKH]), h160);
+  const check = sha256(sha256(verPayload)).slice(0, 4);
+  const addr = base58Encode(concatBytes(verPayload, check));
+  return { publicKeyHex: bytesToHex(pubCompressed), address: addr };
+}
+
+
+// ./src/chains/bsc.js
+import { ethAddressFromPriv } from './ethereum';
+
+// BSC adres formatı ETH ile aynıdır (0x… EIP-55).
+export const bscAddressFromPriv = ethAddressFromPriv;
+
+
+// ./src/chains/ethereum.js
+import { getSecp256k1PublicKey } from '../utils/crypto';
+import { keccak256 } from '../utils/keccak';
+import { bytesToHex } from '../utils/bytes';
+
+// EIP-55 checksum
+function toChecksumAddress(lowerHexNo0x: string): string {
+  const hash = bytesToHex(keccak256(new TextEncoder().encode(lowerHexNo0x))).slice(0); // hex string
+  let out = '0x';
+  for (let i = 0; i < lowerHexNo0x.length; i++) {
+    const ch = lowerHexNo0x[i];
+    const nibble = parseInt(hash[i], 16);
+    out += (/[a-f]/.test(ch) && nibble >= 8) ? ch.toUpperCase() : ch;
+  }
+  return out;
+}
+
+export function ethAddressFromPriv(priv: Uint8Array): { publicKeyHex: string; address: string } {
+  const pubUncompressed = getSecp256k1PublicKey(priv, false); // 65 bytes, 0x04 + X + Y
+  const pub = pubUncompressed.slice(1); // drop 0x04
+  const hash = keccak256(pub);          // keccak-256
+  const addrLower = bytesToHex(hash.slice(-20)); // last 20 bytes
+  const address = toChecksumAddress(addrLower);
+  return { publicKeyHex: bytesToHex(pubUncompressed), address };
+}
+
+
+// ./src/bip39/generateMnemonic.js
+import { randomBytes } from 'node:crypto';
+import { sha256 } from '../utils/crypto';
+import { WORDLIST_EN } from './wordlists/english';
+
+// Yardımcı
+function bitsToInt(bits: number[]): number {
+  return bits.reduce((acc, b) => (acc << 1) | b, 0);
+}
+
+/**
+ * BIP-39 Mnemonic üretir
+ * @param language Şimdilik sadece "english"
+ * @param strength Entropy bits (128=12 kelime, 256=24 kelime)
+ */
+export function generateMnemonic(
+  language: 'english' | 'turkish',
+  strength: 128 | 160 | 192 | 224 | 256 = 128
+): string {
+  if (language !== 'english') {
+    throw new Error(`Wordlist for ${language} not implemented yet`);
+  }
+  const wordlist = WORDLIST_EN;
+  if (wordlist.length !== 2048) {
+    throw new Error('English wordlist missing (2048 words required)');
+  }
+
+  const entropy = randomBytes(strength / 8);
+  const hash = sha256(entropy);
+  const csLen = strength / 32;
+
+  const bits: number[] = [];
+  for (const byte of entropy) {
+    for (let i = 7; i >= 0; i--) {
+      bits.push((byte >> i) & 1);
+    }
+  }
+  const csBits: number[] = [];
+  for (let i = 0; i < csLen; i++) {
+    csBits.push((hash[Math.floor(i / 8)] >> (7 - (i % 8))) & 1);
+  }
+
+  const full = bits.concat(csBits);
+  const words: string[] = [];
+  for (let i = 0; i < full.length / 11; i++) {
+    const chunk = full.slice(i * 11, i * 11 + 11);
+    const idx = bitsToInt(chunk);
+    words.push(wordlist[idx]);
+  }
+  return words.join(' ');
+}
+
+
+// ./src/bip39/mnemonicToSeed.js
+import { pbkdf2HmacSha512 } from '../utils/crypto';
+
+/**
+ * Mnemonic → Seed dönüşümü (BIP-39)
+ * @param mnemonic Kelime dizisi
+ * @param passphrase Ekstra parola (opsiyonel)
+ */
+export function mnemonicToSeed(mnemonic: string, passphrase = ''): Uint8Array {
+  const norm = mnemonic.normalize('NFKD');
+  const salt = ('mnemonic' + passphrase).normalize('NFKD');
+  return pbkdf2HmacSha512(norm, salt, 2048, 64);
+}
+
+
